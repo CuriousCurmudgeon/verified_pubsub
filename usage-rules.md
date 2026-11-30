@@ -1,7 +1,7 @@
 # Rules for VerifiedPubSub
 
 VerifiedPubSub puts a manifest of topics and events over `Phoenix.PubSub`. Then a typo or
-an unhandled event is a compile error. A project can move to it one topic at a time, so
+an unhandled event is a compiler warning. A project can move to it one topic at a time, so
 raw `Phoenix.PubSub` code for other topics can stay next to it.
 
 ## Never bypass the manifest for a declared topic
@@ -150,7 +150,7 @@ end
 - Put the params right after the topic, never in the payload pattern. A params pattern can
   name a subset of the params.
 - **The module must handle or ignore each event on each topic that it handles**, or the
-  module does not compile. Ignore the events that the module does not need:
+  compiler warns. Ignore the events that the module does not need:
   `ignore_broadcast :pets, :rehomed` or `ignore_broadcast :pets, [:adopted, :rehomed]`.
 - In a LiveView, subscribe only when `connected?(socket)`.
 - Your own `handle_info/2` clauses still work next to `handle_broadcast`. They match after
@@ -177,12 +177,18 @@ end
 - A direct `Phoenix.PubSub` call does not show. Only the macros of VerifiedPubSub record a
   call site.
 
+## Treat the warnings as errors
+
+Most mistakes at a call site are compiler warnings, not compile errors, because the
+checks run in `@after_verify`. Fix every warning that names a topic, an event, params or a
+payload, and keep `mix compile --warnings-as-errors` in CI. Never ignore them.
+
 ## Change the manifest
 
-A new event on a topic stops the compile of each module that handles that topic. This is
+A new event on a topic gives a warning in each module that handles that topic. This is
 intended. Fix each module that the compiler names with a `handle_broadcast` or an
 `ignore_broadcast`. When you rename or remove an event, each broadcast and handler that uses
-it stops the compile. Update all of them. Do not make the manifest less strict.
+it warns. Update all of them. Do not make the manifest less strict.
 
 ## Move an existing topic into the manifest
 
@@ -200,13 +206,13 @@ that you do not convert stops matching, with no error.
 4. Remove the old `handle_info/2` clauses for that topic. Keep the clauses for topics that
    you did not move yet.
 
-## Fix the errors
+## Fix the warnings and errors
 
 | Error | Fix |
 | --- | --- |
 | `unknown topic` / `unknown event` | Use one of the names that the error lists, or declare it in the manifest. |
 | `wrong params for topic` | Pass exactly the params that the error lists. It shows the missing or unexpected keys. |
-| `invalid payload` (compile time) | Make the literal payload match the declared fields that the error shows. |
+| `invalid payload` (warning) | Make the literal payload match the declared fields that the error shows. |
 | `... declares no :x` in a `handle_broadcast` | The payload pattern names an undeclared key. When it is a param, move it right after the topic. |
 | `subscribes to topics with events it does not account for` | Add `handle_broadcast` or `ignore_broadcast` for each event in the list. |
 | `expected a literal atom for topic/event` | Write the atom inline. Do not use a variable or a module attribute. |

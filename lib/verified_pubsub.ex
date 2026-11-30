@@ -5,8 +5,8 @@ defmodule VerifiedPubSub do
   Usually, a broadcast and its handler are two string literals in two files, and nothing
   connects them. When you rename or delete an event, dead handlers and unhandled messages
   stay behind, and nothing reports them. `VerifiedPubSub` makes a manifest the one place
-  that declares each topic and event. A change that breaks a call site is then a compile
-  error.
+  that declares each topic and event. A change that breaks a call site is then a compiler
+  warning at that call site. See "When the checks run" below.
 
   ## The manifest
 
@@ -43,12 +43,11 @@ defmodule VerifiedPubSub do
 
   `use VerifiedPubSub, manifest: ...` imports `VerifiedPubSub.Api`. The topic and the
   event are normal arguments, but these are macros, so they must be **literal atoms**.
-  Because of this, a typo is a compile error. Params can be built at runtime.
+  Because of this, a typo is a compiler warning. Params can be built at runtime.
 
   A topic with no params takes no params argument, as in
   `broadcast!(:system, :alert, payload)` and `subscribe(:system)`. An explicit `%{}` also
-  works. When a topic takes params and the call site omits them, the compile error names
-  them.
+  works. When a topic takes params and the call site omits them, the warning names them.
 
   A topic is always followed immediately by its params. The params only fill in the topic
   segments, so `{topic, params}` is the address and `{event, payload}` is the message.
@@ -94,16 +93,18 @@ defmodule VerifiedPubSub do
 
   ## What is and is not checked
 
-  Each of these is a compile error:
+  Each of these is a compile error of the manifest:
+
+    * duplicate topics, duplicate events on one topic, and topic segments that are not
+      valid
+    * two topics whose segments can match the same wire topic
+
+  Each of these is a compiler warning at the call site:
 
     * a subscriber that does not handle or ignore each event of a topic that it
       subscribes to
     * a subscriber that handles an event that the manifest does not declare, or names a
       topic that the manifest does not declare
-    * duplicate topics, duplicate events on one topic, and topic segments that are not
-      valid
-    * two topics whose segments can match the same wire topic
-
     * a broadcast to an unknown topic, with an unknown event, or with an event of a
       different topic
     * a literal params map with missing or unexpected keys
@@ -111,8 +112,8 @@ defmodule VerifiedPubSub do
   The compiler cannot check a params map built at runtime. Instead, `Map.fetch!/2` raises
   `KeyError` for a missing key.
 
-  The library also checks payload shapes. It checks a **literal** payload map at compile
-  time. It checks a payload built at runtime on every broadcast, in every environment.
+  The library also checks payload shapes. It checks a **literal** payload map when the
+  module compiles. It checks a payload built at runtime on every broadcast, in every environment.
   Both `broadcast/4` and `broadcast!/4` raise `VerifiedPubSub.PayloadError`. See "Payload
   shapes" below.
 
@@ -166,18 +167,30 @@ defmodule VerifiedPubSub do
   behaviour, and you configure PG2, Redis, and other transports there. A wrapper here
   would repeat an extension point that the layer below already has. You would then
   configure the transport in two places.
+
+  ## When the checks run
+
+  The macros do not read the manifest while they expand. Each call site records what it
+  names, and the `@after_verify` callback of the module checks it against the manifest
+  once the module and the manifest are compiled. `Phoenix.VerifiedRoutes` checks `~p` in
+  the same way. A module that calls the macros thus depends on the manifest only at
+  runtime. An edit to the manifest compiles only the manifest, and Elixir runs the checks
+  of each caller again.
+
+  So a failed check is a compiler **warning** at the call site, not a `CompileError`. Run
+  `mix compile --warnings-as-errors` in CI to fail the build. A topic or an event that is
+  not a literal atom, and an event that a subscriber both handles and ignores, are compile
+  errors, because they need no manifest. A module that depends at compile time on a
+  broadcaster or a subscriber still compiles again after an edit to the manifest, because
+  Elixir follows the runtime dependencies of a compile-time dependency.
   """
 
   @doc """
   Imports the atom-first macros in `VerifiedPubSub.Api`, bound to `manifest`.
   """
   defmacro __using__(opts) do
-    manifest =
-      opts
-      |> Keyword.fetch!(:manifest)
-      |> Macro.expand(__CALLER__)
-
-    bind_manifest!(__CALLER__.module, manifest)
+    manifest = expand_manifest(Keyword.fetch!(opts, :manifest), __CALLER__)
+    bind_manifest!(__CALLER__, manifest)
 
     quote do
       import VerifiedPubSub.Api
@@ -185,7 +198,17 @@ defmodule VerifiedPubSub do
   end
 
   @doc false
-  # Binds `module` to `manifest`. The macros read this binding to find topics and events.
+  # Expands the alias of the manifest in a function context, so the compiler records a
+  # runtime reference, not a compile-time one. `Phoenix.VerifiedRoutes` expands the router
+  # in the same way.
+  @spec expand_manifest(Macro.t(), Macro.Env.t()) :: module()
+  def expand_manifest(manifest, caller) do
+    Macro.expand(manifest, %{caller | function: {:__verified_pubsub_verify__, 1}})
+  end
+
+  @doc false
+  # Binds the module of `caller` to `manifest`. The macros read this binding to find the
+  # manifest.
   # A module binds exactly one manifest. A second bind to the same manifest does nothing,
   # and a bind to another manifest raises. Each `use` that binds a manifest calls this
   # function, so one `use` cannot silently replace the manifest that another `use` bound.
@@ -193,12 +216,15 @@ defmodule VerifiedPubSub do
   # This runs at macro expansion, not inside a quote. Elixir expands the macros in a module
   # body before the runtime calls of that body run. A `broadcast!` lower in the same module
   # would not see an assignment in the quote.
-  @spec bind_manifest!(module(), module()) :: :ok
-  def bind_manifest!(module, manifest) do
+  @spec bind_manifest!(Macro.Env.t(), module()) :: :ok
+  def bind_manifest!(caller, manifest) do
+    module = caller.module
+
     case Module.get_attribute(module, :verified_pubsub_manifest) do
       nil ->
         VerifiedPubSub.Usage.register!(module)
         Module.put_attribute(module, :verified_pubsub_manifest, manifest)
+        VerifiedPubSub.Verifier.setup!(caller)
 
       ^manifest ->
         :ok

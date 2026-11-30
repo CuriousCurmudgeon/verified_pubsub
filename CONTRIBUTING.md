@@ -44,9 +44,9 @@ mix compile --warnings-as-errors
 mix test
 ```
 
-Much of the behavior of the library is a compile error. So many tests compile a module
-from a source string and assert on the error that it raises. The helpers for this are in
-`test/support/compile_helper.ex`. Tests compile with `debug_info: true`, which `mix.exs`
+Much of the behavior of the library is a compiler warning or a compile error. So many
+tests compile a module from a source string and assert on the warning that it gives or the
+error that it raises. The helpers for this are in `test/support/compile_helper.ex`. Tests compile with `debug_info: true`, which `mix.exs`
 sets. Spark records where a DSL entity is declared only when debug info is on, and many
 tests assert that an error points at the declaration.
 

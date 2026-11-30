@@ -3,7 +3,8 @@ defmodule VerifiedPubSub.Transformers.DefinePayloadSchemas do
   Defines `__verified_pubsub_fields__/2` on the manifest, with one clause for each event.
 
   Each clause takes a topic and an event, and returns the fields that the manifest
-  declares for that event. A clause leaves out the `__spark_metadata__` of each field.
+  declares for that event. The last clause raises for an unknown topic or event, which a
+  call site can reach only when its compiler warning was ignored. A clause leaves out the `__spark_metadata__` of each field.
   That metadata holds source annotations, which only add size to the compiled manifest.
 
   ## Tradeoffs
@@ -41,7 +42,17 @@ defmodule VerifiedPubSub.Transformers.DefinePayloadSchemas do
         end
       end
 
+    fallback =
+      quote do
+        @doc false
+        def __verified_pubsub_fields__(topic, event) do
+          raise ArgumentError,
+                "unknown event #{inspect(event)} on topic #{inspect(topic)} in " <>
+                  "#{inspect(__MODULE__)}. See the compiler warning at the call site."
+        end
+      end
+
     # One eval defines every clause, so the clauses of the function stay together.
-    {:ok, Transformer.eval(dsl, [], quote(do: (unquote_splicing(clauses))))}
+    {:ok, Transformer.eval(dsl, [], quote(do: (unquote_splicing(clauses ++ [fallback]))))}
   end
 end

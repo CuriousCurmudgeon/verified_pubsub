@@ -219,35 +219,39 @@ defmodule VerifiedPubSub.PayloadTest do
       assert is_atom(compile!(source(~s|%{id: "x"}|)))
     end
 
-    test "a missing required key is a compile error that lists the declared fields" do
-      error = compile_error(source("%{}"))
+    test "a missing required key is a warning that lists the declared fields" do
+      warning = compile_warning(source("%{}"))
 
-      assert %CompileError{} = error
-      message = Exception.message(error)
+      assert warning.line == 3
+
+      message = warning.message
       assert message =~ "missing required: [:id]"
       assert message =~ "field :id, :string"
       assert message =~ ~r{Declared at test/support/manifests\.ex:\d+:}
     end
 
-    test "an unexpected key is a compile error that names the key" do
-      error = compile_error(source(~s|%{id: "x", nope: 1}|))
+    test "an unexpected key is a warning that names the key" do
+      warning = compile_warning(source(~s|%{id: "x", nope: 1}|))
 
-      assert %CompileError{} = error
-      assert Exception.message(error) =~ "unexpected: [:nope]"
+      assert warning.line == 3
+
+      assert warning.message =~ "unexpected: [:nope]"
     end
 
-    test "a literal value of the wrong type is a compile error that names the field, the declared type, and the value" do
-      error = compile_error(source("%{id: 42}"))
+    test "a literal value of the wrong type is a warning that names the field, the declared type, and the value" do
+      warning = compile_warning(source("%{id: 42}"))
 
-      assert %CompileError{} = error
-      assert Exception.message(error) =~ ":id is declared as :string, got: 42"
+      assert warning.line == 3
+
+      assert warning.message =~ ":id is declared as :string, got: 42"
     end
 
-    test "a literal nil for a required field is a compile error that names the field and its declared type" do
-      error = compile_error(source("%{id: nil}"))
+    test "a literal nil for a required field is a warning that names the field and its declared type" do
+      warning = compile_warning(source("%{id: nil}"))
 
-      assert %CompileError{} = error
-      assert Exception.message(error) =~ ":id is declared as :string, got: nil"
+      assert warning.line == 3
+
+      assert warning.message =~ ":id is declared as :string, got: nil"
     end
 
     test "the runtime check handles a value that is not a literal" do

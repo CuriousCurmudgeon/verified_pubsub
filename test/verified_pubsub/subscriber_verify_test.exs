@@ -34,9 +34,9 @@ defmodule VerifiedPubSub.SubscriberVerifyTest do
       assert is_atom(compile!(subscriber_source(all_handled())))
     end
 
-    test "a missing event is a compile error that names the event and ignore_broadcast/2" do
-      error =
-        compile_error(
+    test "a missing event is a warning that names the event and ignore_broadcast/2" do
+      warning =
+        compile_warning(
           subscriber_source("""
           handle_broadcast :pets, :adopted, p, s do
             {:noreply, {p, s}}
@@ -44,8 +44,9 @@ defmodule VerifiedPubSub.SubscriberVerifyTest do
           """)
         )
 
-      assert error, "expected a missing event to fail compilation"
-      message = Exception.message(error)
+      assert warning.line == 1
+
+      message = warning.message
       assert message =~ ":renamed"
       assert message =~ ":rehomed"
       assert message =~ "ignore_broadcast"
@@ -66,9 +67,9 @@ defmodule VerifiedPubSub.SubscriberVerifyTest do
              )
     end
 
-    test "a handler for an event that the topic does not declare is a compile error that names the event" do
-      error =
-        compile_error(
+    test "a handler for an event that the topic does not declare is a warning that names the event" do
+      warning =
+        compile_warning(
           subscriber_source("""
           #{all_handled()}
 
@@ -78,8 +79,9 @@ defmodule VerifiedPubSub.SubscriberVerifyTest do
           """)
         )
 
-      assert error, "expected an undeclared event to fail compilation"
-      assert Exception.message(error) =~ ":exploded"
+      assert warning.line == 1
+
+      assert warning.message =~ ":exploded"
     end
 
     test "a handler for a second topic subscribes to it, and the module must cover it too" do
@@ -97,9 +99,9 @@ defmodule VerifiedPubSub.SubscriberVerifyTest do
              )
     end
 
-    test "an inferred second topic with an uncovered event is a compile error that names the uncovered events" do
-      error =
-        compile_error("""
+    test "an inferred second topic with an uncovered event is a warning that names the uncovered events" do
+      warning =
+        compile_warning("""
         defmodule #{unique_module("VPTest.TwoTopics")} do
           use VerifiedPubSub.Subscriber, manifest: VerifiedPubSub.TestManifests.Basic
 
@@ -113,8 +115,9 @@ defmodule VerifiedPubSub.SubscriberVerifyTest do
         end
         """)
 
-      assert error, "expected the inferred :pets topic to require full coverage"
-      message = Exception.message(error)
+      assert warning.line == 1
+
+      message = warning.message
       assert message =~ ":renamed"
       assert message =~ ":rehomed"
     end
@@ -154,8 +157,8 @@ defmodule VerifiedPubSub.SubscriberVerifyTest do
     end
 
     test "ignore_broadcast/2 with a list reports the events that the list leaves out" do
-      error =
-        compile_error(
+      warning =
+        compile_warning(
           subscriber_source("""
           handle_broadcast :pets, :adopted, p, s do
             {:noreply, {p, s}}
@@ -165,8 +168,9 @@ defmodule VerifiedPubSub.SubscriberVerifyTest do
           """)
         )
 
-      assert error, "expected the uncovered :rehomed event to fail compilation"
-      assert Exception.message(error) =~ ":rehomed"
+      assert warning.line == 1
+
+      assert warning.message =~ ":rehomed"
     end
 
     test "a module can have several clauses for one event" do
@@ -206,9 +210,9 @@ defmodule VerifiedPubSub.SubscriberVerifyTest do
   end
 
   describe "handle_broadcast/5" do
-    test "a misspelled topic is a compile error that names the declared topics" do
-      error =
-        compile_error("""
+    test "a misspelled topic is a warning that names the declared topics" do
+      warning =
+        compile_warning("""
         defmodule #{unique_module("VPTest.TypoTopic")} do
           use VerifiedPubSub.Subscriber, manifest: VerifiedPubSub.TestManifests.Basic
 
@@ -218,8 +222,9 @@ defmodule VerifiedPubSub.SubscriberVerifyTest do
         end
         """)
 
-      assert error, "expected a typo'd topic to fail compilation"
-      message = Exception.message(error)
+      assert warning.line == 1
+
+      message = warning.message
       assert message =~ "unknown topic :pet"
 
       assert message =~
@@ -256,8 +261,8 @@ defmodule VerifiedPubSub.SubscriberVerifyTest do
     end
 
     test "a list reports the events that it leaves out" do
-      error =
-        compile_error(
+      warning =
+        compile_warning(
           subscriber_source("""
           handle_broadcast :pets, [:adopted, :renamed], p, s do
             {:noreply, {p, s}}
@@ -265,8 +270,9 @@ defmodule VerifiedPubSub.SubscriberVerifyTest do
           """)
         )
 
-      assert error, "expected the uncovered :rehomed event to fail compilation"
-      assert Exception.message(error) =~ ":rehomed"
+      assert warning.line == 1
+
+      assert warning.message =~ ":rehomed"
     end
 
     test "an empty list is a compile error" do
@@ -300,9 +306,9 @@ defmodule VerifiedPubSub.SubscriberVerifyTest do
       assert Exception.message(error) =~ "literal"
     end
 
-    test "an event that the topic does not declare is a compile error that names the event" do
-      error =
-        compile_error(
+    test "an event that the topic does not declare is a warning that names the event" do
+      warning =
+        compile_warning(
           subscriber_source("""
           handle_broadcast :pets, [:adopted, :renamed, :rehomed, :exploded], p, s do
             {:noreply, {p, s}}
@@ -310,14 +316,15 @@ defmodule VerifiedPubSub.SubscriberVerifyTest do
           """)
         )
 
-      assert error, "expected an undeclared event to fail compilation"
-      assert Exception.message(error) =~ ":exploded"
+      assert warning.line == 1
+
+      assert warning.message =~ ":exploded"
     end
 
-    test "a payload pattern that one event does not declare is a compile error that names the event" do
+    test "a payload pattern that some events do not declare is one warning that names them" do
       # Only :adopted declares :name.
-      error =
-        compile_error(
+      warning =
+        compile_warning(
           subscriber_source("""
           handle_broadcast :pets, [:adopted, :renamed, :rehomed], %{name: n}, s do
             {:noreply, {n, s}}
@@ -325,8 +332,50 @@ defmodule VerifiedPubSub.SubscriberVerifyTest do
           """)
         )
 
-      assert error, "expected a payload pattern that :renamed lacks to fail compilation"
-      assert Exception.message(error) =~ ":renamed on :pets declares no :name"
+      assert warning.line == 4
+      assert warning.message =~ ":renamed, :rehomed on :pets declare no :name."
+      assert warning.message =~ ~r{\* :renamed declares \[:id\] at test/support/manifests\.ex:\d+}
+      refute warning.message =~ "* :adopted"
+    end
+
+    test "a payload pattern that no event declares is one warning for the clause" do
+      warning =
+        compile_warning(
+          subscriber_source("""
+          handle_broadcast :pets, [:adopted, :renamed, :rehomed], %{nope: x}, s do
+            {:noreply, {x, s}}
+          end
+          """)
+        )
+
+      assert warning.message =~ ":adopted, :renamed, :rehomed on :pets declare no :nope."
+    end
+
+    test "a params pattern in the payload slot of a list of events shows the list in the hint" do
+      warning =
+        compile_warning(
+          subscriber_source("""
+          handle_broadcast :pets, [:adopted, :renamed, :rehomed], %{owner_id: o}, s do
+            {:noreply, {o, s}}
+          end
+          """)
+        )
+
+      assert warning.message =~ "is a param"
+      assert warning.message =~ "[:adopted, :renamed, :rehomed], payload, state do"
+    end
+
+    test "a payload pattern on an undeclared event warns once, from the coverage check" do
+      warning =
+        compile_warning(
+          subscriber_source("""
+          handle_broadcast :pets, [:adopted, :renamed, :rehomed, :exploded], %{id: i}, s do
+            {:noreply, {i, s}}
+          end
+          """)
+        )
+
+      assert warning.message =~ "does not declare"
     end
 
     test "a list and an ignore_broadcast/2 for the same event are a compile error that names the event" do

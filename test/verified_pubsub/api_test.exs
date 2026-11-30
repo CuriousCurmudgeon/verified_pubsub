@@ -61,6 +61,24 @@ defmodule VerifiedPubSub.ApiTest do
       assert %CompileError{} = error
       assert Exception.message(error) =~ "no manifest is in scope"
     end
+
+    for {name, manifest} <- [
+          {"a misspelled manifest", "VPTest.NoSuchTopics"},
+          {"a module that is not a manifest", "VerifiedPubSub.TestStructs.Point"}
+        ] do
+      test "#{name} warns at the use" do
+        warnings =
+          compile_warnings("""
+          defmodule #{unique_module("VPTest.NotAManifest")} do
+            use VerifiedPubSub, manifest: #{unquote(manifest)}
+            def go(id), do: subscribe(:pets, %{owner_id: id})
+          end
+          """)
+
+        message = "#{unquote(manifest)} is not a VerifiedPubSub manifest"
+        assert %{line: 2} = Enum.find(warnings, &(&1.message =~ message))
+      end
+    end
   end
 
   describe "subscribe/1" do
@@ -139,11 +157,12 @@ defmodule VerifiedPubSub.ApiTest do
       assert Exception.message(error) =~ "expected a literal atom for event"
     end
 
-    test "an unknown topic is a compile error that lists the declared topics" do
-      error = compile_error(source(~s|broadcast!(:nope, %{}, :adopted, %{})|))
+    test "an unknown topic is a warning that lists the declared topics" do
+      warning = compile_warning(source(~s|broadcast!(:nope, %{}, :adopted, %{})|))
 
-      assert %CompileError{} = error
-      message = Exception.message(error)
+      assert warning.line == 3
+
+      message = warning.message
       assert message =~ "unknown topic :nope"
 
       assert message =~
@@ -152,52 +171,57 @@ defmodule VerifiedPubSub.ApiTest do
       assert message =~ ~r{:system\s+system\s+test/support/manifests\.ex:\d+}
     end
 
-    test "a misspelled event is a compile error that lists the declared events" do
-      error =
-        compile_error(source(~s|broadcast!(:pets, %{owner_id: "1"}, :adoptd, %{})|))
+    test "a misspelled event is a warning that lists the declared events" do
+      warning =
+        compile_warning(source(~s|broadcast!(:pets, %{owner_id: "1"}, :adoptd, %{})|))
 
-      assert %CompileError{} = error
-      message = Exception.message(error)
+      assert warning.line == 3
+
+      message = warning.message
       assert message =~ "unknown event :adoptd"
       assert message =~ "on topic :pets (owners:<owner_id>:pets)"
       assert message =~ ":adopted"
       assert message =~ ~r{:pets is declared at test/support/manifests\.ex:\d+\.}
     end
 
-    test "an event of another topic is a compile error that names the topic that declares it" do
-      error =
-        compile_error(source(~s|broadcast!(:pets, %{owner_id: "1"}, :alert, %{})|))
+    test "an event of another topic is a warning that names the topic that declares it" do
+      warning =
+        compile_warning(source(~s|broadcast!(:pets, %{owner_id: "1"}, :alert, %{})|))
 
-      assert %CompileError{} = error
-      message = Exception.message(error)
+      assert warning.line == 3
+
+      message = warning.message
       assert message =~ "unknown event :alert"
       assert message =~ "declared on [:system]"
     end
 
-    test "a literal params map without a required key is a compile error that names the key and the params that the topic takes" do
-      error = compile_error(source(~s|broadcast!(:pets, %{}, :adopted, %{})|))
+    test "a literal params map without a required key is a warning that names the key and the params that the topic takes" do
+      warning = compile_warning(source(~s|broadcast!(:pets, %{}, :adopted, %{})|))
 
-      assert %CompileError{} = error
-      message = Exception.message(error)
+      assert warning.line == 3
+
+      message = warning.message
       assert message =~ "owner_id"
       assert message =~ ":pets is owners:<owner_id>:pets, so it takes"
       assert message =~ ~r{:pets is declared at test/support/manifests\.ex:\d+\.}
     end
 
-    test "a literal params map with an unexpected key is a compile error that names the key" do
-      error =
-        compile_error(source(~s|broadcast!(:pets, %{owner_id: "1", extra: 2}, :adopted, %{})|))
+    test "a literal params map with an unexpected key is a warning that names the key" do
+      warning =
+        compile_warning(source(~s|broadcast!(:pets, %{owner_id: "1", extra: 2}, :adopted, %{})|))
 
-      assert %CompileError{} = error
-      assert Exception.message(error) =~ "extra"
+      assert warning.line == 3
+
+      assert warning.message =~ "extra"
     end
 
     test "a literal params map with a misspelled key names that key and the declared key" do
-      error =
-        compile_error(source(~s|broadcast!(:pets, %{acount_id: "1"}, :adopted, %{})|))
+      warning =
+        compile_warning(source(~s|broadcast!(:pets, %{acount_id: "1"}, :adopted, %{})|))
 
-      assert %CompileError{} = error
-      message = Exception.message(error)
+      assert warning.line == 3
+
+      message = warning.message
       assert message =~ "acount_id"
       assert message =~ "owner_id"
     end
@@ -219,6 +243,52 @@ defmodule VerifiedPubSub.ApiTest do
 
       assert %CompileError{} = error
       assert Exception.message(error) =~ "literal atom"
+    end
+
+    test "each call site warns on its own line" do
+      warnings =
+        compile_warnings("""
+        defmodule #{unique_module("VPTest.Api")} do
+          use VerifiedPubSub, manifest: VerifiedPubSub.TestManifests.Basic
+
+          def go do
+            broadcast!(:nope, %{}, :adopted, %{})
+            broadcast!(:pets, %{owner_id: "1"}, :adoptd, %{})
+          end
+        end
+        """)
+
+      assert [%{line: 5}, %{line: 6}] = Enum.sort_by(warnings, & &1.line)
+    end
+  end
+
+  describe "a call site whose warning was ignored" do
+    setup do
+      module = unique_module("VPTest.Ignored")
+
+      [_warning | _] =
+        compile_warnings("""
+        defmodule #{module} do
+          use VerifiedPubSub, manifest: VerifiedPubSub.TestManifests.Basic
+          def topic_for, do: topic(:nope)
+          def adopt(id), do: broadcast!(:pets, %{owner_id: id}, :nope, %{})
+        end
+        """)
+
+      %{module: Module.concat([module])}
+    end
+
+    test "an unknown topic raises an ArgumentError that names the topic", %{module: module} do
+      error = assert_raise ArgumentError, fn -> module.topic_for() end
+      assert error.message =~ "unknown topic :nope in VerifiedPubSub.TestManifests.Basic"
+      assert error.message =~ "See the compiler warning at the call site."
+    end
+
+    test "an unknown event raises an ArgumentError that names the event and the topic",
+         %{module: module, owner_id: id} do
+      error = assert_raise ArgumentError, fn -> module.adopt(id) end
+      assert error.message =~ "unknown event :nope on topic :pets"
+      assert error.message =~ "See the compiler warning at the call site."
     end
   end
 

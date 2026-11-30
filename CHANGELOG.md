@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking:** call sites are checked in `@after_verify`, as `Phoenix.VerifiedRoutes`
+  checks `~p`. A module that broadcasts, subscribes or handles a topic then depends on
+  the manifest only at runtime, so an edit to the manifest no longer compiles each
+  broadcaster and subscriber again. A failed check is a compiler warning at the call site,
+  with the same text as the compile error before. Run `mix compile --warnings-as-errors`
+  in CI to fail the build. A topic or an event that is not a literal atom, and an event
+  that a subscriber both handles and ignores, are still compile errors.
+- A `manifest:` that is not a manifest, such as a misspelled module, is a warning at the
+  `use`.
+- A call site whose warning was ignored raises `ArgumentError` at runtime, and the error
+  names the unknown topic or event.
+- A manifest defines `__verified_pubsub_segments__/1`, which returns the segments of a
+  topic.
+
 ## v0.3.1 (2026-11-27)
 
 - A struct module in the type of a `field` is no longer a compile-time dependency of the

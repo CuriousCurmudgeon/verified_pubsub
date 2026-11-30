@@ -21,7 +21,7 @@ defmodule VerifiedPubSub.Subscriber do
 
   The `handle_broadcast/5` and `ignore_broadcast/2` calls of the module set the topics that it
   subscribes to. You keep no separate list of topics. The module must handle or dismiss
-  each event that those topics declare, or the module does not compile.
+  each event that those topics declare, or the compiler warns.
 
   `use` also imports `VerifiedPubSub.Api`. The module can then call `subscribe/2`,
   `broadcast!/4`, and the other macros without a separate
@@ -97,14 +97,11 @@ defmodule VerifiedPubSub.Subscriber do
       def handle_info(_other, state), do: {:noreply, state}
   """
 
+  alias VerifiedPubSub.Verifier
+
   @options [:manifest]
 
   defmacro __using__(opts) do
-    manifest =
-      opts
-      |> Keyword.fetch!(:manifest)
-      |> Macro.expand(__CALLER__)
-
     if Keyword.has_key?(opts, :topics) do
       raise ArgumentError,
             "the :topics option was removed. The topics a module subscribes to are now " <>
@@ -121,6 +118,8 @@ defmodule VerifiedPubSub.Subscriber do
                 "Expected only #{inspect(@options)}."
     end
 
+    manifest = VerifiedPubSub.expand_manifest(Keyword.fetch!(opts, :manifest), __CALLER__)
+
     module = __CALLER__.module
 
     # A second `use` would generate the handle_info/2 clauses and the @before_compile
@@ -131,7 +130,7 @@ defmodule VerifiedPubSub.Subscriber do
               "subscribes through exactly one manifest, so use it once."
     end
 
-    VerifiedPubSub.bind_manifest!(module, manifest)
+    VerifiedPubSub.bind_manifest!(__CALLER__, manifest)
 
     # Register these attributes here, during expansion, not inside the quote below.
     # Elixir expands the macros of a module body before the runtime calls of the body
@@ -208,8 +207,8 @@ defmodule VerifiedPubSub.Subscriber do
 
   The first arguments are the arguments of `broadcast!/4`, in the same order, but here
   they **match** and do not build. Unlike a broadcast, the pattern can name a subset of
-  the params. A param that the topic does not declare is a compile error, because that
-  pattern can never match.
+  the params. A param that the topic does not declare gets a compiler warning, because
+  that pattern can never match.
 
   ## Usage
 
@@ -258,7 +257,9 @@ defmodule VerifiedPubSub.Subscriber do
       |> Module.get_attribute(:verified_pubsub_ignored)
       |> Enum.reverse()
 
-    VerifiedPubSub.Subscriber.Verify.run!(env, clauses, ignored)
+    # This check needs no manifest, so it is a compile error. VerifiedPubSub.Verifier runs
+    # the other checks.
+    contradictions!(env, clauses, ignored)
 
     dispatch = Enum.map(clauses, &dispatch_clause/1) ++ Enum.map(ignored, &ignored_clause/1)
 
@@ -351,14 +352,25 @@ defmodule VerifiedPubSub.Subscriber do
         """
     end
 
-    if params, do: validate_params_pattern!(caller, topic, params)
+    manifest = Module.get_attribute(caller.module, :verified_pubsub_manifest)
     events = literal_events!(:handle_broadcast, topic, event)
 
-    if !whole_message? do
-      Enum.each(events, &validate_payload_pattern!(caller, topic, &1, pattern))
+    # Only a literal map has keys to check, so the Verifier gets no other pattern.
+    if params_map = Verifier.literal_map(params) do
+      Verifier.record!(caller, %{kind: :params_pattern, topic: topic, params: params_map})
     end
 
-    manifest = Module.get_attribute(caller.module, :verified_pubsub_manifest)
+    payload_map = if !whole_message?, do: Verifier.literal_map(pattern)
+
+    if payload_map do
+      Verifier.record!(caller, %{
+        kind: :payload_pattern,
+        topic: topic,
+        events: events,
+        pattern: payload_map
+      })
+    end
+
     Enum.each(events, &VerifiedPubSub.Usage.record!(caller, manifest, topic, &1, :handle))
 
     Module.put_attribute(caller.module, :verified_pubsub_clauses, %{
@@ -395,47 +407,6 @@ defmodule VerifiedPubSub.Subscriber do
 
   defp message_pattern?(_, _), do: false
 
-  # Only an unexpected key is an error. A match on a subset of the params is the normal
-  # case, so a missing key is not a problem here, unlike in `broadcast!/4`.
-  defp validate_params_pattern!(caller, topic, {:%{}, _, pairs}) when is_list(pairs) do
-    manifest = Module.get_attribute(caller.module, :verified_pubsub_manifest)
-
-    with keys when is_list(keys) <- literal_keys(pairs) do
-      declared = VerifiedPubSub.Info.params(manifest, topic)
-
-      case keys -- declared do
-        [] ->
-          :ok
-
-        unexpected ->
-          topic_struct = VerifiedPubSub.Info.topic!(manifest, topic)
-          declared_at = VerifiedPubSub.Topic.declared_at(inspect(topic), topic_struct)
-
-          raise CompileError,
-            file: caller.file,
-            line: caller.line,
-            description: """
-            topic #{inspect(topic)} has no #{Enum.map_join(unexpected, ", ", &inspect/1)}.
-
-            #{inspect(topic)} takes #{inspect(declared)}, so this pattern could never match.#{declared_at}
-            """
-      end
-    end
-
-    :ok
-  end
-
-  defp validate_params_pattern!(_caller, _topic, _params), do: :ok
-
-  # Returns the keys of a literal map, or nil when the AST is not a map that we can read
-  # at compile time. `%{base | k: v}` arrives as one {:|, meta, [_, _]} tuple, not as
-  # pairs.
-  defp literal_keys(pairs) do
-    if Enum.all?(pairs, &match?({key, _value} when is_atom(key), &1)) do
-      Enum.map(pairs, &elem(&1, 0))
-    end
-  end
-
   defp literal_events!(macro, topic, []) do
     raise ArgumentError,
           "#{macro} #{inspect(topic)}, [] names no event. " <>
@@ -448,65 +419,29 @@ defmodule VerifiedPubSub.Subscriber do
 
   defp literal_events!(_macro, _topic, event), do: [literal_atom!(event, :event)]
 
-  # A broadcast checks that a payload holds only declared fields. A literal pattern that
-  # names any other key thus can never match. An error is better than a clause that
-  # never runs and gives no sign. The most likely cause is a params map in the place of
-  # the payload, which is the argument order of `broadcast!` without the event.
-  defp validate_payload_pattern!(caller, topic, event, {:%{}, _, pairs}) when is_list(pairs) do
-    manifest = Module.get_attribute(caller.module, :verified_pubsub_manifest)
+  defp contradictions!(env, clauses, ignored) do
+    handled =
+      for clause <- clauses, event <- clause.events, into: MapSet.new(), do: {clause.topic, event}
 
-    with keys when is_list(keys) <- literal_keys(pairs) do
-      declared =
-        manifest
-        |> VerifiedPubSub.Info.fields(topic, event)
-        |> Enum.map(& &1.name)
+    contradictory = MapSet.intersection(handled, MapSet.new(ignored))
 
-      case keys -- declared do
-        [] ->
-          :ok
+    if MapSet.size(contradictory) > 0 do
+      detail =
+        contradictory
+        |> Enum.sort()
+        |> Enum.map_join("\n", fn {topic, event} -> "  * #{inspect(topic)}, #{inspect(event)}" end)
 
-        undeclared ->
-          raise CompileError,
-            file: caller.file,
-            line: caller.line,
-            description: payload_pattern_message(manifest, topic, event, declared, undeclared)
-      end
+      raise CompileError,
+        file: env.file,
+        line: env.line,
+        description: """
+        #{inspect(env.module)} both handles and ignores the same event:
+
+        #{detail}
+
+        An event can be handled by `handle_broadcast` or dismissed by `ignore_broadcast`, not
+        both. Remove whichever one you did not intend.
+        """
     end
-
-    :ok
-  end
-
-  defp validate_payload_pattern!(_caller, _topic, _event, _pattern), do: :ok
-
-  defp payload_pattern_message(manifest, topic, event, declared, undeclared) do
-    topic_struct = VerifiedPubSub.Info.topic!(manifest, topic)
-    params = topic_struct.params
-    message = Enum.find(topic_struct.messages, &(&1.name == event))
-
-    declared_at =
-      VerifiedPubSub.Topic.declared_at("#{inspect(event)} on #{inspect(topic)}", message)
-
-    hint =
-      if undeclared != [] and Enum.all?(undeclared, &(&1 in params)) do
-        """
-
-        #{inspect(undeclared)} #{if length(undeclared) == 1, do: "is a param", else: "are params"} \
-        of #{inspect(topic)}, not a payload field. To match on params, put them where \
-        `broadcast!/4` takes them — right after the topic:
-
-            handle_broadcast #{inspect(topic)}, %{#{Enum.map_join(params, ", ", &"#{&1}: ...")}}, \
-        #{inspect(event)}, payload, state do
-        """
-      else
-        ""
-      end
-
-    """
-    #{inspect(event)} on #{inspect(topic)} declares no #{Enum.map_join(undeclared, ", ", &inspect/1)}.
-
-    A payload carries exactly the declared fields #{inspect(declared)}, so this pattern \
-    could never match.#{declared_at}
-    #{hint}\
-    """
   end
 end

@@ -133,6 +133,19 @@ defmodule VerifiedPubSub.Topic do
     end
   end
 
+  @doc false
+  # Builds the wire topic of `topic` from `params` at runtime. Each call site calls this
+  # function, because it does not read the segments of the topic while it compiles.
+  @spec build!(module(), atom(), map()) :: String.t()
+  def build!(manifest, topic, params) do
+    topic
+    |> manifest.__verified_pubsub_segments__()
+    |> Enum.map_join(@separator, fn
+      literal when is_binary(literal) -> literal
+      param -> segment!(manifest, topic, param, Map.fetch!(params, param))
+    end)
+  end
+
   defp raise_error(manifest, topic, param, value, reason) do
     raise VerifiedPubSub.TopicError,
       manifest: manifest,
