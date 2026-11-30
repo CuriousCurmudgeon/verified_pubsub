@@ -30,8 +30,8 @@ defmodule VerifiedPubSub.Api do
       def broadcast(:pets, %{owner_id: id}, :adopted, payload), do: ...
 
   gives **no diagnostic at all** for `broadcast(:pets, params, :adoptd, ...)`. We checked
-  this on Elixir 1.20.4. The call fails at runtime instead. A macro can find the topic and
-  the event in the manifest while your code compiles.
+  this on Elixir 1.20.4. The call fails at runtime instead. A macro records the literal
+  topic and event of each call site, and the compiler checks them against the manifest.
 
   The macros have these costs:
 
@@ -56,39 +56,36 @@ defmodule VerifiedPubSub.Api do
   process that started the request.
   """
 
-  alias VerifiedPubSub.{Info, Topic, Usage}
+  alias VerifiedPubSub.{Deferred, Info, Topic, Usage}
 
   @doc "Subscribes the current process to a topic."
   defmacro subscribe(topic, params \\ quote(do: %{})) do
-    {manifest, topic_struct} = resolve!(__CALLER__, topic)
-    validate_params!(__CALLER__, topic_struct, params)
-    Usage.record!(__CALLER__, manifest, topic_struct.name, nil, :subscribe)
+    {manifest, topic} = address!(__CALLER__, topic, params)
+    Usage.record!(__CALLER__, manifest, topic_name(topic), nil, :subscribe)
 
     quote do
-      unquote(bind_topic(manifest, topic_struct, params))
+      unquote(bind_topic(manifest, topic, params))
       Phoenix.PubSub.subscribe(unquote(manifest).__verified_pubsub_name__(), vp_topic)
     end
   end
 
   @doc "Unsubscribes the current process from a topic."
   defmacro unsubscribe(topic, params \\ quote(do: %{})) do
-    {manifest, topic_struct} = resolve!(__CALLER__, topic)
-    validate_params!(__CALLER__, topic_struct, params)
-    Usage.record!(__CALLER__, manifest, topic_struct.name, nil, :unsubscribe)
+    {manifest, topic} = address!(__CALLER__, topic, params)
+    Usage.record!(__CALLER__, manifest, topic_name(topic), nil, :unsubscribe)
 
     quote do
-      unquote(bind_topic(manifest, topic_struct, params))
+      unquote(bind_topic(manifest, topic, params))
       Phoenix.PubSub.unsubscribe(unquote(manifest).__verified_pubsub_name__(), vp_topic)
     end
   end
 
   @doc "Returns the wire topic."
   defmacro topic(topic, params \\ quote(do: %{})) do
-    {manifest, topic_struct} = resolve!(__CALLER__, topic)
-    validate_params!(__CALLER__, topic_struct, params)
+    {manifest, topic} = address!(__CALLER__, topic, params)
 
     quote do
-      unquote(bind_topic(manifest, topic_struct, params))
+      unquote(bind_topic(manifest, topic, params))
       vp_topic
     end
   end
@@ -141,8 +138,52 @@ defmodule VerifiedPubSub.Api do
     build(__CALLER__, topic, params, event, payload, from, true)
   end
 
-  defp resolve!(caller, topic_ast) do
+  # Checks the topic and the params of a call site. Returns the manifest, and the topic
+  # struct. In `:after_verify` mode, it records the call site for `@after_verify` and
+  # returns only the name of the topic, because it must not read the manifest.
+  defp address!(caller, topic_ast, params) do
     manifest = manifest!(caller)
+
+    case VerifiedPubSub.verify_mode(caller.module) do
+      :compile_time ->
+        {manifest, topic_struct} = resolve!(caller, manifest, topic_ast)
+        validate_params!(caller, topic_struct, params)
+        {manifest, topic_struct}
+
+      :after_verify ->
+        topic = literal_atom!(caller, topic_ast, "topic")
+
+        Deferred.record!(caller, %{
+          kind: :address,
+          topic: topic,
+          params: Deferred.sanitize(params)
+        })
+
+        {manifest, topic}
+    end
+  end
+
+  @doc false
+  # Runs the checks of one call site that `:after_verify` mode recorded. A failure raises
+  # the same CompileError as in the default mode. `VerifiedPubSub.Deferred` turns it into
+  # a warning.
+  @spec verify!(module(), map()) :: :ok
+  def verify!(manifest, %{kind: :address} = check) do
+    {_manifest, topic_struct} = resolve!(check, manifest, check.topic)
+    validate_params!(check, topic_struct, check.params)
+  end
+
+  def verify!(manifest, %{kind: :broadcast} = check) do
+    {_manifest, topic_struct} = resolve!(check, manifest, check.topic)
+    event = validate_event!(check, manifest, topic_struct, check.event)
+    validate_params!(check, topic_struct, check.params)
+    validate_literal_payload!(check, topic_struct, event, check.payload)
+  end
+
+  defp topic_name(%{name: name}), do: name
+  defp topic_name(name) when is_atom(name), do: name
+
+  defp resolve!(caller, manifest, topic_ast) do
     topic = literal_atom!(caller, topic_ast, "topic")
 
     case Info.topic(manifest, topic) do
@@ -247,6 +288,23 @@ defmodule VerifiedPubSub.Api do
   # Binds `vp_params` and `vp_topic`. `Macro.var/2` gives the vars the context of this
   # module. The `quote` blocks above write `vp_params` and `vp_topic` literally, and
   # hygiene gives them the same context, so the names match.
+  #
+  # In `:after_verify` mode, the macro has only the name of the topic, so the wire topic is
+  # built at runtime from the segments that the manifest returns.
+  defp bind_topic(manifest, topic, params) when is_atom(topic) do
+    pvar = Macro.var(:vp_params, __MODULE__)
+    tvar = Macro.var(:vp_topic, __MODULE__)
+
+    quote do
+      unquote(pvar) = unquote(params)
+
+      unquote(tvar) =
+        VerifiedPubSub.Topic.build!(unquote(manifest), unquote(topic), unquote(pvar))
+
+      _ = unquote(tvar)
+    end
+  end
+
   defp bind_topic(manifest, topic_struct, params) do
     pvar = Macro.var(:vp_params, __MODULE__)
     tvar = Macro.var(:vp_topic, __MODULE__)
@@ -278,12 +336,9 @@ defmodule VerifiedPubSub.Api do
   end
 
   defp build(caller, topic, params, event, payload, from, bang?) do
-    {manifest, topic_struct} = resolve!(caller, topic)
-    event = validate_event!(caller, manifest, topic_struct, event)
-    validate_params!(caller, topic_struct, params)
-    validate_literal_payload!(caller, topic_struct, event, payload)
+    {manifest, topic_struct, event} = check_broadcast!(caller, topic, params, event, payload)
     kind = if from, do: :broadcast_from, else: :broadcast
-    Usage.record!(caller, manifest, topic_struct.name, event, kind)
+    Usage.record!(caller, manifest, topic_name(topic_struct), event, kind)
 
     call =
       if from do
@@ -310,7 +365,7 @@ defmodule VerifiedPubSub.Api do
         quote do
           VerifiedPubSub.Broadcast.bang!(
             unquote(call),
-            unquote(topic_struct.name),
+            unquote(topic_name(topic_struct)),
             vp_topic,
             unquote(event)
           )
@@ -327,20 +382,47 @@ defmodule VerifiedPubSub.Api do
       vp_payload =
         VerifiedPubSub.Payload.validate!(
           unquote(manifest),
-          unquote(topic_struct.name),
+          unquote(topic_name(topic_struct)),
           unquote(event),
           unquote(payload)
         )
 
       vp_message = %VerifiedPubSub.Message{
         manifest: unquote(manifest),
-        topic: unquote(topic_struct.name),
+        topic: unquote(topic_name(topic_struct)),
         event: unquote(event),
         params: vp_params,
         payload: vp_payload
       }
 
       unquote(call)
+    end
+  end
+
+  defp check_broadcast!(caller, topic, params, event, payload) do
+    manifest = manifest!(caller)
+
+    case VerifiedPubSub.verify_mode(caller.module) do
+      :compile_time ->
+        {manifest, topic_struct} = resolve!(caller, manifest, topic)
+        event = validate_event!(caller, manifest, topic_struct, event)
+        validate_params!(caller, topic_struct, params)
+        validate_literal_payload!(caller, topic_struct, event, payload)
+        {manifest, topic_struct, event}
+
+      :after_verify ->
+        topic = literal_atom!(caller, topic, "topic")
+        event = literal_atom!(caller, event, "event")
+
+        Deferred.record!(caller, %{
+          kind: :broadcast,
+          topic: topic,
+          event: event,
+          params: Deferred.sanitize(params),
+          payload: Deferred.sanitize(payload)
+        })
+
+        {manifest, topic, event}
     end
   end
 

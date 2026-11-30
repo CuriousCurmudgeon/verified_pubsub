@@ -177,6 +177,13 @@ end
 - A direct `Phoenix.PubSub` call does not show. Only the macros of VerifiedPubSub record a
   call site.
 
+## Deferred verification
+
+A `use` with `verify: :after_verify` checks the call sites after compilation, so a
+manifest edit does not compile each caller again. In that mode, each error below is a
+compiler warning with the same text. Treat these warnings as errors: fix them, and keep
+`--warnings-as-errors` in CI. Use the same `:verify` value on every `use` in a module.
+
 ## Change the manifest
 
 A new event on a topic stops the compile of each module that handles that topic. This is

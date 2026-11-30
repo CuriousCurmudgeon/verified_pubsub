@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- `verify: :after_verify` on `use VerifiedPubSub` and `use VerifiedPubSub.Subscriber`
+  checks call sites in `@after_verify`, as `Phoenix.VerifiedRoutes` does. The module then
+  depends on the manifest only at runtime, so an edit to the manifest no longer compiles
+  each broadcaster and subscriber again. A failed check is a warning at the call site, not
+  a compile error. Use `--warnings-as-errors` in CI. The default, `verify: :compile_time`,
+  does not change.
+- With `verify: :after_verify`, a `manifest:` that is not a manifest, such as a
+  misspelled module, is a warning at the `use`. A call site whose warning was ignored
+  raises `ArgumentError` at runtime, and the error names the unknown topic or event.
+- A manifest defines `__verified_pubsub_segments__/1`, which returns the segments of a
+  topic.
+
 ## v0.3.1 (2026-11-27)
 
 - A struct module in the type of a `field` is no longer a compile-time dependency of the

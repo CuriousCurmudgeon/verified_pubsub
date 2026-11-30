@@ -23,6 +23,9 @@ defmodule VerifiedPubSub.Subscriber do
   subscribes to. You keep no separate list of topics. The module must handle or dismiss
   each event that those topics declare, or the module does not compile.
 
+  `verify: :after_verify` runs the checks that need the manifest after compilation, and
+  each failure is a warning. See "Deferred verification" in `VerifiedPubSub`.
+
   `use` also imports `VerifiedPubSub.Api`. The module can then call `subscribe/2`,
   `broadcast!/4`, and the other macros without a separate
   `use VerifiedPubSub, manifest: ...`.
@@ -97,14 +100,9 @@ defmodule VerifiedPubSub.Subscriber do
       def handle_info(_other, state), do: {:noreply, state}
   """
 
-  @options [:manifest]
+  @options [:manifest, :verify]
 
   defmacro __using__(opts) do
-    manifest =
-      opts
-      |> Keyword.fetch!(:manifest)
-      |> Macro.expand(__CALLER__)
-
     if Keyword.has_key?(opts, :topics) do
       raise ArgumentError,
             "the :topics option was removed. The topics a module subscribes to are now " <>
@@ -121,6 +119,9 @@ defmodule VerifiedPubSub.Subscriber do
                 "Expected only #{inspect(@options)}."
     end
 
+    mode = VerifiedPubSub.verify_mode!(opts)
+    manifest = VerifiedPubSub.expand_manifest(Keyword.fetch!(opts, :manifest), __CALLER__, mode)
+
     module = __CALLER__.module
 
     # A second `use` would generate the handle_info/2 clauses and the @before_compile
@@ -131,7 +132,7 @@ defmodule VerifiedPubSub.Subscriber do
               "subscribes through exactly one manifest, so use it once."
     end
 
-    VerifiedPubSub.bind_manifest!(module, manifest)
+    VerifiedPubSub.bind_manifest!(__CALLER__, manifest, mode)
 
     # Register these attributes here, during expansion, not inside the quote below.
     # Elixir expands the macros of a module body before the runtime calls of the body
@@ -258,7 +259,11 @@ defmodule VerifiedPubSub.Subscriber do
       |> Module.get_attribute(:verified_pubsub_ignored)
       |> Enum.reverse()
 
-    VerifiedPubSub.Subscriber.Verify.run!(env, clauses, ignored)
+    case VerifiedPubSub.verify_mode(env.module) do
+      :compile_time -> VerifiedPubSub.Subscriber.Verify.run!(env, clauses, ignored)
+      # This check needs no manifest. VerifiedPubSub.Deferred runs the rest of the checks.
+      :after_verify -> VerifiedPubSub.Subscriber.Verify.contradictions!(env, clauses, ignored)
+    end
 
     dispatch = Enum.map(clauses, &dispatch_clause/1) ++ Enum.map(ignored, &ignored_clause/1)
 
@@ -351,14 +356,41 @@ defmodule VerifiedPubSub.Subscriber do
         """
     end
 
-    if params, do: validate_params_pattern!(caller, topic, params)
+    manifest = Module.get_attribute(caller.module, :verified_pubsub_manifest)
+    mode = VerifiedPubSub.verify_mode(caller.module)
+
+    if mode == :compile_time and params,
+      do: validate_params_pattern!(caller, manifest, topic, params)
+
     events = literal_events!(:handle_broadcast, topic, event)
 
-    if !whole_message? do
-      Enum.each(events, &validate_payload_pattern!(caller, topic, &1, pattern))
+    case mode do
+      :compile_time ->
+        if !whole_message? do
+          Enum.each(events, &validate_payload_pattern!(caller, manifest, topic, &1, pattern))
+        end
+
+      :after_verify ->
+        if params do
+          VerifiedPubSub.Deferred.record!(caller, %{
+            kind: :params_pattern,
+            topic: topic,
+            params: VerifiedPubSub.Deferred.sanitize(params)
+          })
+        end
+
+        if !whole_message? do
+          for event <- events do
+            VerifiedPubSub.Deferred.record!(caller, %{
+              kind: :payload_pattern,
+              topic: topic,
+              event: event,
+              pattern: VerifiedPubSub.Deferred.sanitize(pattern)
+            })
+          end
+        end
     end
 
-    manifest = Module.get_attribute(caller.module, :verified_pubsub_manifest)
     Enum.each(events, &VerifiedPubSub.Usage.record!(caller, manifest, topic, &1, :handle))
 
     Module.put_attribute(caller.module, :verified_pubsub_clauses, %{
@@ -397,9 +429,8 @@ defmodule VerifiedPubSub.Subscriber do
 
   # Only an unexpected key is an error. A match on a subset of the params is the normal
   # case, so a missing key is not a problem here, unlike in `broadcast!/4`.
-  defp validate_params_pattern!(caller, topic, {:%{}, _, pairs}) when is_list(pairs) do
-    manifest = Module.get_attribute(caller.module, :verified_pubsub_manifest)
-
+  defp validate_params_pattern!(caller, manifest, topic, {:%{}, _, pairs})
+       when is_list(pairs) do
     with keys when is_list(keys) <- literal_keys(pairs) do
       declared = VerifiedPubSub.Info.params(manifest, topic)
 
@@ -425,7 +456,7 @@ defmodule VerifiedPubSub.Subscriber do
     :ok
   end
 
-  defp validate_params_pattern!(_caller, _topic, _params), do: :ok
+  defp validate_params_pattern!(_caller, _manifest, _topic, _params), do: :ok
 
   # Returns the keys of a literal map, or nil when the AST is not a map that we can read
   # at compile time. `%{base | k: v}` arrives as one {:|, meta, [_, _]} tuple, not as
@@ -452,9 +483,8 @@ defmodule VerifiedPubSub.Subscriber do
   # names any other key thus can never match. An error is better than a clause that
   # never runs and gives no sign. The most likely cause is a params map in the place of
   # the payload, which is the argument order of `broadcast!` without the event.
-  defp validate_payload_pattern!(caller, topic, event, {:%{}, _, pairs}) when is_list(pairs) do
-    manifest = Module.get_attribute(caller.module, :verified_pubsub_manifest)
-
+  defp validate_payload_pattern!(caller, manifest, topic, event, {:%{}, _, pairs})
+       when is_list(pairs) do
     with keys when is_list(keys) <- literal_keys(pairs) do
       declared =
         manifest
@@ -476,7 +506,29 @@ defmodule VerifiedPubSub.Subscriber do
     :ok
   end
 
-  defp validate_payload_pattern!(_caller, _topic, _event, _pattern), do: :ok
+  defp validate_payload_pattern!(_caller, _manifest, _topic, _event, _pattern), do: :ok
+
+  @doc false
+  # Runs one check of a clause that `:after_verify` mode recorded. A failure raises the
+  # same CompileError as in the default mode. `VerifiedPubSub.Deferred` turns it into a
+  # warning. A clause on an unknown topic or event is skipped here, because the coverage
+  # check reports it.
+  @spec verify!(module(), map()) :: :ok
+  def verify!(manifest, %{kind: :params_pattern} = check) do
+    case VerifiedPubSub.Info.topic(manifest, check.topic) do
+      {:ok, _topic} -> validate_params_pattern!(check, manifest, check.topic, check.params)
+      :error -> :ok
+    end
+  end
+
+  def verify!(manifest, %{kind: :payload_pattern} = check) do
+    with {:ok, topic} <- VerifiedPubSub.Info.topic(manifest, check.topic),
+         true <- Enum.any?(topic.messages, &(&1.name == check.event)) do
+      validate_payload_pattern!(check, manifest, check.topic, check.event, check.pattern)
+    else
+      _ -> :ok
+    end
+  end
 
   defp payload_pattern_message(manifest, topic, event, declared, undeclared) do
     topic_struct = VerifiedPubSub.Info.topic!(manifest, topic)

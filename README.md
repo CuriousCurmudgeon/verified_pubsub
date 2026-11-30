@@ -284,6 +284,29 @@ These errors also stop the compile:
 - params with a wrong key
 - a literal payload that does not match the declared fields
 
+## Recompile less with `verify: :after_verify`
+
+By default, each module that broadcasts, subscribes or handles a topic depends on the
+manifest at compile time. Any edit to the manifest, even to a `description`, compiles all
+of them again. To check them after compilation instead, as `Phoenix.VerifiedRoutes` does
+for `~p`, opt in on each `use`:
+
+```elixir
+use VerifiedPubSub, manifest: MyApp.Topics, verify: :after_verify
+use VerifiedPubSub.Subscriber, manifest: MyApp.Topics, verify: :after_verify
+```
+
+The module then depends on the manifest only at runtime. An edit to the manifest compiles
+only the manifest, and Elixir runs the checks of each call site again. A module that
+depends at compile time on a broadcaster or a subscriber still compiles again, because
+Elixir follows the runtime dependencies of a compile-time dependency.
+
+The checks and their text stay the same, but a failure is a compiler warning at the call
+site, not a `CompileError`. Run `mix compile --warnings-as-errors` in CI to fail the
+build. A topic or an event that is not a literal atom, and an event that a subscriber both
+handles and ignores, stay compile errors. The call site builds the wire topic at runtime,
+which costs about 0.1 µs for each broadcast.
+
 ## Runtime errors
 
 Each broadcast checks a payload built at runtime, in each environment:

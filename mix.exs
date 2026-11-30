@@ -68,7 +68,8 @@ defmodule VerifiedPubSub.MixProject do
           VerifiedPubSub.Transformers.ParseParams,
           VerifiedPubSub.Transformers.ValidateTopics,
           VerifiedPubSub.Transformers.ValidateFields,
-          VerifiedPubSub.Transformers.DefinePayloadSchemas
+          VerifiedPubSub.Transformers.DefinePayloadSchemas,
+          VerifiedPubSub.Transformers.DefineTopicSegments
         ]
       ]
     ]

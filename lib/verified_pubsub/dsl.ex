@@ -104,7 +104,8 @@ defmodule VerifiedPubSub.Dsl do
       VerifiedPubSub.Transformers.ParseParams,
       VerifiedPubSub.Transformers.ValidateTopics,
       VerifiedPubSub.Transformers.ValidateFields,
-      VerifiedPubSub.Transformers.DefinePayloadSchemas
+      VerifiedPubSub.Transformers.DefinePayloadSchemas,
+      VerifiedPubSub.Transformers.DefineTopicSegments
     ]
 
   # Spark adds the return value to the end of the @moduledoc of the manifest, after any

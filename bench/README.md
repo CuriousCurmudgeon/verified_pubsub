@@ -69,7 +69,9 @@ Spark 2.7.2:
 
 The manifest causes almost all of the cost. Every caller and subscriber depends on it at
 compile time. So any edit to the manifest, even to a description, compiles all of them
-again.
+again. With `verify: :after_verify`, callers and subscribers depend on the manifest only
+at runtime, so they do not compile again. A module that depends on one of them at compile
+time still does.
 
 Spark 2.7.2 compiled the whole DSL as a literal three times: once in `entities/1`, and
 twice in `__verify_spark_dsl__/1`. Spark 2.7.4 removed that, and the manifest .beam became

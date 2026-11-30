@@ -166,18 +166,47 @@ defmodule VerifiedPubSub do
   behaviour, and you configure PG2, Redis, and other transports there. A wrapper here
   would repeat an extension point that the layer below already has. You would then
   configure the transport in two places.
+
+  ## Deferred verification
+
+  By default, the macros read the manifest while they expand. Each module that calls them
+  thus depends on the manifest at compile time, and any edit to the manifest compiles
+  each publisher and subscriber again, with each module that depends on them at compile
+  time.
+
+  `verify: :after_verify` moves the checks that need the manifest to the
+  `@after_verify` callback of the module, as `Phoenix.VerifiedRoutes` does for `~p`:
+
+      use VerifiedPubSub, manifest: MyApp.Topics, verify: :after_verify
+      use VerifiedPubSub.Subscriber, manifest: MyApp.Topics, verify: :after_verify
+
+  The module then depends on the manifest only at runtime. An edit to the manifest
+  compiles only the manifest, and Elixir runs the checks of each caller again. The checks
+  are the same, with the same text, but each failure is a compiler **warning** at the call
+  site, not a `CompileError`. Compile with `--warnings-as-errors` in CI to fail the
+  build. A topic or an event that is not a literal atom, and an event that a subscriber
+  both handles and ignores, stay compile errors, because they need no manifest.
+
+  A call site in this mode builds the wire topic from segments that it reads from the
+  manifest at runtime, which is a little slower than the interpolation that the default
+  mode compiles in.
   """
+
+  @verify_modes [:compile_time, :after_verify]
 
   @doc """
   Imports the atom-first macros in `VerifiedPubSub.Api`, bound to `manifest`.
+
+  ## Options
+
+    * `:manifest` - the manifest module. Required.
+    * `:verify` - `:compile_time` (the default) or `:after_verify`. See
+      "Deferred verification" above.
   """
   defmacro __using__(opts) do
-    manifest =
-      opts
-      |> Keyword.fetch!(:manifest)
-      |> Macro.expand(__CALLER__)
-
-    bind_manifest!(__CALLER__.module, manifest)
+    mode = verify_mode!(opts)
+    manifest = expand_manifest(Keyword.fetch!(opts, :manifest), __CALLER__, mode)
+    bind_manifest!(__CALLER__, manifest, mode)
 
     quote do
       import VerifiedPubSub.Api
@@ -185,23 +214,72 @@ defmodule VerifiedPubSub do
   end
 
   @doc false
-  # Binds `module` to `manifest`. The macros read this binding to find topics and events.
-  # A module binds exactly one manifest. A second bind to the same manifest does nothing,
-  # and a bind to another manifest raises. Each `use` that binds a manifest calls this
-  # function, so one `use` cannot silently replace the manifest that another `use` bound.
+  # Reads and validates the `:verify` option of a `use`.
+  @spec verify_mode!(keyword()) :: :compile_time | :after_verify
+  def verify_mode!(opts) do
+    case Keyword.get(opts, :verify, :compile_time) do
+      mode when mode in @verify_modes ->
+        mode
+
+      other ->
+        raise ArgumentError,
+              "invalid :verify option #{Macro.to_string(other)}. " <>
+                "Expected one of #{inspect(@verify_modes)}."
+    end
+  end
+
+  @doc false
+  # Expands the alias of the manifest. In `:after_verify` mode, the expansion happens in a
+  # function context, so the compiler records a runtime reference, not a compile-time
+  # one. `Phoenix.VerifiedRoutes` expands the router in the same way.
+  @spec expand_manifest(Macro.t(), Macro.Env.t(), :compile_time | :after_verify) :: module()
+  def expand_manifest(manifest, caller, :compile_time), do: Macro.expand(manifest, caller)
+
+  def expand_manifest(manifest, caller, :after_verify) do
+    Macro.expand(manifest, %{caller | function: {:__verified_pubsub_verify__, 1}})
+  end
+
+  @doc false
+  # The verify mode that `module` was bound with.
+  @spec verify_mode(module()) :: :compile_time | :after_verify
+  def verify_mode(module) do
+    Module.get_attribute(module, :verified_pubsub_verify) || :compile_time
+  end
+
+  @doc false
+  # Binds the module of `caller` to `manifest`. The macros read this binding to find
+  # topics and events.
+  # A module binds exactly one manifest, in one verify mode. A second bind to the same
+  # manifest in the same mode does nothing, and any other bind raises. Each `use` that
+  # binds a manifest calls this function, so one `use` cannot silently replace the
+  # manifest that another `use` bound.
   #
   # This runs at macro expansion, not inside a quote. Elixir expands the macros in a module
   # body before the runtime calls of that body run. A `broadcast!` lower in the same module
   # would not see an assignment in the quote.
-  @spec bind_manifest!(module(), module()) :: :ok
-  def bind_manifest!(module, manifest) do
+  @spec bind_manifest!(Macro.Env.t(), module(), :compile_time | :after_verify) :: :ok
+  def bind_manifest!(caller, manifest, mode \\ :compile_time) do
+    module = caller.module
+
     case Module.get_attribute(module, :verified_pubsub_manifest) do
       nil ->
         VerifiedPubSub.Usage.register!(module)
         Module.put_attribute(module, :verified_pubsub_manifest, manifest)
+        Module.put_attribute(module, :verified_pubsub_verify, mode)
+        if mode == :after_verify, do: VerifiedPubSub.Deferred.setup!(caller)
+        :ok
 
       ^manifest ->
-        :ok
+        case verify_mode(module) do
+          ^mode ->
+            :ok
+
+          other ->
+            raise ArgumentError,
+                  "#{inspect(module)} is already bound to manifest #{inspect(manifest)} " <>
+                    "with verify: #{inspect(other)}, cannot also bind it with " <>
+                    "verify: #{inspect(mode)}"
+        end
 
       other ->
         raise ArgumentError,

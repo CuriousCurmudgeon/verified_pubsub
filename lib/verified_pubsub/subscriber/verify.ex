@@ -21,16 +21,15 @@ defmodule VerifiedPubSub.Subscriber.Verify do
   @doc false
   def run!(env, clauses, ignored) do
     manifest = Module.get_attribute(env.module, :verified_pubsub_manifest)
+    contradictions!(env, clauses, ignored)
+    coverage!(env, manifest, clauses, ignored)
+  end
 
-    handled =
-      for clause <- clauses, event <- clause.events, into: MapSet.new() do
-        {clause.topic, event}
-      end
-
-    dismissed = MapSet.new(ignored)
-    accounted_for = MapSet.union(handled, dismissed)
-
-    contradictory = MapSet.intersection(handled, dismissed)
+  @doc false
+  # Raises when the module both handles and ignores an event. This check needs no
+  # manifest, so it runs at compile time in every verify mode.
+  def contradictions!(env, clauses, ignored) do
+    contradictory = MapSet.intersection(handled(clauses), MapSet.new(ignored))
 
     if MapSet.size(contradictory) > 0 do
       raise CompileError,
@@ -39,9 +38,19 @@ defmodule VerifiedPubSub.Subscriber.Verify do
         description: contradictory_message(env, contradictory)
     end
 
-    # The subscribed topics are the topics that the module names. This read of the
-    # manifest also creates the compile-time dependency on it, so a change to the
-    # manifest recompiles every subscriber.
+    :ok
+  end
+
+  @doc false
+  # Raises when the module names an unknown topic or event, or does not account for an
+  # event of a topic that it names. `env` needs only `:module`, `:file` and `:line`, so
+  # `VerifiedPubSub.Deferred` can pass a plain map after compilation.
+  def coverage!(env, manifest, clauses, ignored) do
+    accounted_for = MapSet.union(handled(clauses), MapSet.new(ignored))
+
+    # The subscribed topics are the topics that the module names. In the default mode,
+    # this read of the manifest also creates the compile-time dependency on it, so a
+    # change to the manifest recompiles every subscriber.
     topics =
       accounted_for
       |> Enum.map(&elem(&1, 0))
@@ -72,6 +81,12 @@ defmodule VerifiedPubSub.Subscriber.Verify do
     end
 
     :ok
+  end
+
+  defp handled(clauses) do
+    for clause <- clauses, event <- clause.events, into: MapSet.new() do
+      {clause.topic, event}
+    end
   end
 
   defp contradictory_message(env, contradictory) do
