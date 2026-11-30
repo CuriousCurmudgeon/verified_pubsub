@@ -64,7 +64,6 @@ defmodule VerifiedPubSub.MixProject do
           VerifiedPubSub.Dsl.Message,
           VerifiedPubSub.Dsl.Field,
           VerifiedPubSub.Payload,
-          VerifiedPubSub.Subscriber.Verify,
           VerifiedPubSub.Transformers.ParseParams,
           VerifiedPubSub.Transformers.ValidateTopics,
           VerifiedPubSub.Transformers.ValidateFields,

@@ -37,10 +37,10 @@ defmodule VerifiedPubSub.AfterVerifyDependencyTest do
     end)
   end
 
-  defp source(verify) do
+  defp source do
     """
     defmodule #{unique_module("VPTest.Dependency")} do
-      use VerifiedPubSub.Subscriber, manifest: #{inspect(@manifest)}#{verify}
+      use VerifiedPubSub.Subscriber, manifest: #{inspect(@manifest)}
 
       def go(id, payload) do
         :ok = subscribe(:pets, %{owner_id: id})
@@ -74,16 +74,24 @@ defmodule VerifiedPubSub.AfterVerifyDependencyTest do
     function == nil or kind in [:require, :remote_macro, :struct_expansion, :import]
   end
 
-  test "verify: :after_verify references the manifest only at runtime" do
-    references = references(source(", verify: :after_verify"))
+  test "a broadcaster and subscriber reference the manifest only at runtime" do
+    references = references(source())
 
     assert references != []
     assert Enum.reject(references, &compile_time?/1) == references
     assert {:remote_function, {:__verified_pubsub_verify__, 1}} in references
   end
 
-  test "the default mode references the manifest at compile time" do
-    assert Enum.any?(references(source("")), &compile_time?/1)
+  test "the tracer sees a compile-time reference" do
+    assert Enum.any?(
+             references("""
+             defmodule #{unique_module("VPTest.Dependency")} do
+               @name #{inspect(@manifest)}.__verified_pubsub_name__()
+               def name, do: @name
+             end
+             """),
+             &compile_time?/1
+           )
   end
 
   describe "an edit to the manifest" do
@@ -115,7 +123,7 @@ defmodule VerifiedPubSub.AfterVerifyDependencyTest do
       caller =
         compile!("""
         defmodule #{unique_module("VPTest.EditedCaller")} do
-          use VerifiedPubSub.Subscriber, manifest: #{manifest}, verify: :after_verify
+          use VerifiedPubSub.Subscriber, manifest: #{manifest}
 
           def go(id), do: broadcast!(:pets, %{owner_id: id}, :rehomed, %{id: id})
 

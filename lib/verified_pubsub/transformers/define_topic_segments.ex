@@ -2,10 +2,10 @@ defmodule VerifiedPubSub.Transformers.DefineTopicSegments do
   @moduledoc """
   Defines `__verified_pubsub_segments__/1` on the manifest, with one clause for each topic.
 
-  Each clause takes the name of a topic, and returns its segments. A call site that binds
-  its manifest with `verify: :after_verify` does not read the manifest while it compiles,
-  so it calls this function to build the wire topic at runtime. The last clause raises for
-  an unknown topic, which a call site can reach only when its compiler warning was ignored.
+  Each clause takes the name of a topic, and returns its segments. A call site does not
+  read the manifest while it compiles, so it calls this function to build the wire topic
+  at runtime. The last clause raises for an unknown topic, which a call site can reach
+  only when its compiler warning was ignored.
   """
 
   use Spark.Dsl.Transformer

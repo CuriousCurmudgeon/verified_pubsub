@@ -134,10 +134,8 @@ defmodule VerifiedPubSub.Topic do
   end
 
   @doc false
-  # Builds the wire topic of `topic` from `params` at runtime. A call site in
-  # `verify: :after_verify` mode calls this function, because it cannot read the segments
-  # of the topic while it compiles. Each param goes through `segment!/4`, as in the
-  # default mode.
+  # Builds the wire topic of `topic` from `params` at runtime. Each call site calls this
+  # function, because it does not read the segments of the topic while it compiles.
   @spec build!(module(), atom(), map()) :: String.t()
   def build!(manifest, topic, params) do
     topic

@@ -79,6 +79,23 @@ defmodule VerifiedPubSub.DslTest do
   end
 
   describe "use VerifiedPubSub.Manifest" do
+    test "a manifest with no topics defines the functions that call sites use" do
+      manifest =
+        VerifiedPubSub.CompileHelper.compile!("""
+        defmodule #{VerifiedPubSub.CompileHelper.unique_module("VPTest.EmptyManifest")} do
+          use VerifiedPubSub.Manifest, pubsub: VerifiedPubSub.TestPubSub
+        end
+        """)
+
+      assert_raise ArgumentError, ~r/unknown topic :pets/, fn ->
+        manifest.__verified_pubsub_segments__(:pets)
+      end
+
+      assert_raise ArgumentError, ~r/unknown event :adopted on topic :pets/, fn ->
+        manifest.__verified_pubsub_fields__(:pets, :adopted)
+      end
+    end
+
     test "records the name of its Phoenix.PubSub" do
       assert Basic.__verified_pubsub_name__() == VerifiedPubSub.TestPubSub
     end

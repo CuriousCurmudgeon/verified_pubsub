@@ -85,17 +85,18 @@ defmodule VerifiedPubSub.BroadcastTest do
       assert_receive %Message{topic: :system, event: :alert, payload: %{text: ^token}}
     end
 
-    test "a call without params on a topic that takes params is a compile error that names the missing params" do
-      error =
-        compile_error("""
+    test "a call without params on a topic that takes params is a warning that names the missing params" do
+      warning =
+        compile_warning("""
         defmodule #{unique_module("VPTest.NoParams")} do
           use VerifiedPubSub, manifest: VerifiedPubSub.TestManifests.Basic
           def go(payload), do: broadcast!(:pets, :adopted, payload)
         end
         """)
 
-      assert %CompileError{} = error
-      message = Exception.message(error)
+      assert warning.line == 3
+
+      message = warning.message
       assert message =~ "missing: [:owner_id]"
       assert message =~ "takes exactly [:owner_id]"
     end

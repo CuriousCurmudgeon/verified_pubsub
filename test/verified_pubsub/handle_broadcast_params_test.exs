@@ -70,9 +70,9 @@ defmodule VerifiedPubSub.HandleBroadcastParamsTest do
                Narrowed.handle_info(message(:adopted, "8", %{id: "c1"}), [])
     end
 
-    test "a param the topic does not declare is a compile error that names the param and says the pattern can never match" do
-      error =
-        compile_error(
+    test "a param the topic does not declare is a warning that names the param and says the pattern can never match" do
+      warning =
+        compile_warning(
           source("""
           handle_broadcast :pets, %{acount_id: a}, :adopted, p, s do
             {:noreply, [a, p | s]}
@@ -82,8 +82,9 @@ defmodule VerifiedPubSub.HandleBroadcastParamsTest do
           """)
         )
 
-      assert %CompileError{} = error
-      message = Exception.message(error)
+      assert warning.line == 3
+
+      message = warning.message
       assert message =~ ":acount_id"
       assert message =~ "could never match"
       assert message =~ ~r{:pets is declared at test/support/manifests\.ex:\d+\.}
@@ -144,9 +145,9 @@ defmodule VerifiedPubSub.HandleBroadcastParamsTest do
                Listener.handle_info(message(:renamed, "1", %{id: "c2"}), [])
     end
 
-    test "an undeclared payload key is a compile error that names the key and says the pattern can never match" do
-      error =
-        compile_error(
+    test "an undeclared payload key is a warning that names the key and says the pattern can never match" do
+      warning =
+        compile_warning(
           source("""
           handle_broadcast :pets, :adopted, %{nope: x}, s do
             {:noreply, [x | s]}
@@ -156,19 +157,20 @@ defmodule VerifiedPubSub.HandleBroadcastParamsTest do
           """)
         )
 
-      assert %CompileError{} = error
-      message = Exception.message(error)
+      assert warning.line == 3
+
+      message = warning.message
       assert message =~ ":nope"
       assert message =~ "could never match"
       assert message =~ ~r{:adopted on :pets is declared at test/support/manifests\.ex:\d+\.}
     end
 
-    test "the error for params in the payload slot names them and shows the correct order" do
+    test "the warning for params in the payload slot names them and shows the correct order" do
       # This mistake is likely once handle_broadcast/6 exists: a call site writes the
       # argument order of broadcast! but leaves out the params slot, so the params go in
       # the payload slot.
-      error =
-        compile_error(
+      warning =
+        compile_warning(
           source("""
           handle_broadcast :pets, :adopted, %{owner_id: a}, s do
             {:noreply, [a | s]}
@@ -178,8 +180,9 @@ defmodule VerifiedPubSub.HandleBroadcastParamsTest do
           """)
         )
 
-      assert %CompileError{} = error
-      message = Exception.message(error)
+      assert warning.line == 3
+
+      message = warning.message
       assert message =~ "is a param"
       assert message =~ "handle_broadcast :pets, %{owner_id: ...}, :adopted"
     end
@@ -221,8 +224,8 @@ defmodule VerifiedPubSub.HandleBroadcastParamsTest do
 
   describe "use VerifiedPubSub.Subscriber" do
     test "handle_broadcast/6 does not change the coverage check" do
-      error =
-        compile_error(
+      warning =
+        compile_warning(
           source("""
           handle_broadcast :pets, %{owner_id: a}, :adopted, p, s do
             {:noreply, [a, p | s]}
@@ -230,8 +233,9 @@ defmodule VerifiedPubSub.HandleBroadcastParamsTest do
           """)
         )
 
-      assert %CompileError{} = error
-      assert Exception.message(error) =~ "does not account for"
+      assert warning.line == 1
+
+      assert warning.message =~ "does not account for"
     end
   end
 end

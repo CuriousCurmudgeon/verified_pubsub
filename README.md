@@ -5,7 +5,7 @@
 [![Docs](https://img.shields.io/badge/hex-docs-purple.svg)](https://hexdocs.pm/verified_pubsub)
 
 Compile-time verified PubSub for Elixir. It applies the idea of verified routes to topics
-and events. Declare your topics and events once. Then a typo is a compile error, not a
+and events. Declare your topics and events once. Then a typo is a compiler warning, not a
 message that no process receives.
 
 VerifiedPubSub is before version 1.0, so its API can change between minor versions. The
@@ -239,7 +239,16 @@ Topic    Wire topic                Events  Broadcasts  Handlers  Subscribes
 in the current `MIX_ENV`, so run it with `MIX_ENV=test` to include the call sites in
 `test/support`.
 
-## Compile-time errors
+## Compile-time warnings
+
+The macros do not read the manifest while they expand. Each module checks its call sites
+in `@after_verify`, as `Phoenix.VerifiedRoutes` checks `~p`, and a failed check is a
+compiler warning at the call site. Make the warnings fail the build in CI, as Phoenix
+recommends for `~p`:
+
+```sh
+mix compile --warnings-as-errors
+```
 
 An event with a typo:
 
@@ -248,14 +257,15 @@ broadcast!(:pets, %{owner_id: id}, :adoptd, %{id: "p1", name: "Biscuit"})
 ```
 
 ```
-** (CompileError) lib/my_app_web/live/pets_live.ex:42: unknown event :adoptd on topic :pets (owners:<owner_id>:pets).
+warning: unknown event :adoptd on topic :pets (owners:<owner_id>:pets).
 
 Declared events: [:adopted, :rehomed]
 :pets is declared at lib/my_app/topics.ex:7.
+
+└─ lib/my_app_web/live/pets_live.ex:42: (file)
 ```
 
-When a change to the manifest can fix an error, the error points at the declaration. A
-manifest error is also a diagnostic on the line that causes it, so an editor can mark it.
+When a change to the manifest can fix a warning, the warning points at the declaration.
 
 A subscriber that does not handle or ignore each event:
 
@@ -266,8 +276,7 @@ end
 ```
 
 ```
-** (CompileError) MyAppWeb.PetsLive subscribes to topics with events it does not
-account for:
+warning: MyAppWeb.PetsLive subscribes to topics with events it does not account for:
 
   * :pets, :rehomed
 
@@ -278,34 +287,20 @@ Add a `handle_broadcast` clause for each, or dismiss it explicitly:
 Manifest: MyApp.Topics
 ```
 
-These errors also stop the compile:
+These also warn:
 
 - an unknown topic
 - params with a wrong key
 - a literal payload that does not match the declared fields
 
-## Recompile less with `verify: :after_verify`
+A topic or an event that is not a literal atom, an event that a subscriber both handles
+and ignores, and a mistake in the manifest itself are compile errors.
 
-By default, each module that broadcasts, subscribes or handles a topic depends on the
-manifest at compile time. Any edit to the manifest, even to a `description`, compiles all
-of them again. To check them after compilation instead, as `Phoenix.VerifiedRoutes` does
-for `~p`, opt in on each `use`:
-
-```elixir
-use VerifiedPubSub, manifest: MyApp.Topics, verify: :after_verify
-use VerifiedPubSub.Subscriber, manifest: MyApp.Topics, verify: :after_verify
-```
-
-The module then depends on the manifest only at runtime. An edit to the manifest compiles
-only the manifest, and Elixir runs the checks of each call site again. A module that
-depends at compile time on a broadcaster or a subscriber still compiles again, because
-Elixir follows the runtime dependencies of a compile-time dependency.
-
-The checks and their text stay the same, but a failure is a compiler warning at the call
-site, not a `CompileError`. Run `mix compile --warnings-as-errors` in CI to fail the
-build. A topic or an event that is not a literal atom, and an event that a subscriber both
-handles and ignores, stay compile errors. The call site builds the wire topic at runtime,
-which costs about 0.1 µs for each broadcast.
+Because the call sites do not read the manifest while they compile, they depend on it
+only at runtime. An edit to the manifest, even to a `description`, compiles only the
+manifest, and Elixir runs the checks of each call site again. A module that depends at
+compile time on a broadcaster or a subscriber still compiles again, because Elixir
+follows the runtime dependencies of a compile-time dependency.
 
 ## Runtime errors
 

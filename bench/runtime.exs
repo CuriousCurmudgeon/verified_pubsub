@@ -80,14 +80,6 @@ defmodule Bench.Verified do
   def subscribe(owner_id), do: subscribe(:pets, %{owner_id: owner_id})
 end
 
-# The same call sites with `verify: :after_verify`. They build the wire topic at runtime.
-defmodule Bench.Deferred do
-  use VerifiedPubSub, manifest: Bench.Topics, verify: :after_verify
-
-  def pets(owner_id, payload), do: broadcast(:pets, %{owner_id: owner_id}, :adopted, payload)
-  def wide(id, payload), do: broadcast(:wide, %{id: id}, :changed, payload)
-end
-
 defmodule Bench.Subscriber do
   use VerifiedPubSub.Subscriber, manifest: Bench.Topics
 
@@ -139,10 +131,8 @@ Benchee.run(
   %{
     "plain    small (2 fields)" => fn -> Bench.Plain.pets("o1", small) end,
     "verified small (2 fields)" => fn -> Bench.Verified.pets("o1", small) end,
-    "deferred small (2 fields)" => fn -> Bench.Deferred.pets("o1", small) end,
     "plain    wide (20 fields)" => fn -> Bench.Plain.wide("w1", wide) end,
-    "verified wide (20 fields)" => fn -> Bench.Verified.wide("w1", wide) end,
-    "deferred wide (20 fields)" => fn -> Bench.Deferred.wide("w1", wide) end
+    "verified wide (20 fields)" => fn -> Bench.Verified.wide("w1", wide) end
   },
   benchee_opts
 )
