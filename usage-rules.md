@@ -14,11 +14,17 @@ a topic that a manifest declares:
 - Do not write `handle_info/2` clauses that match `%VerifiedPubSub.Message{}`. Use
   `handle_broadcast`.
 - Do not send it a tuple like `{:adopted, pet}`. Broadcast a declared event with a payload
-  map.
+  map. A subscriber matches only `%VerifiedPubSub.Message{}`, so a raw term never gets to
+  `handle_broadcast`.
 
 Leave raw `Phoenix.PubSub` code for undeclared topics as it is, unless the user asks you to
-move it. To broadcast when the topic or the event is known only at runtime, call
-`Phoenix.PubSub` directly.
+move it. When the event is known only at runtime, write one private function clause for
+each event. Each clause calls the macro with literal atoms:
+
+```elixir
+defp notify(:adopted, pet), do: broadcast!(:pets, %{owner_id: pet.owner_id}, :adopted, %{id: pet.id})
+defp notify(:rehomed, pet), do: broadcast!(:pets, %{owner_id: pet.owner_id}, :rehomed, %{id: pet.id})
+```
 
 ## Declare topics in the manifest
 
@@ -40,14 +46,6 @@ defmodule MyApp.Topics do
     end
   end
 
-  topic :treats, ["owners", :owner_id, "treats"] do
-    message :given do
-      field :pet_id, :string
-      field :from_owner_id, :string
-      field :treat, :atom
-    end
-  end
-
   topic :system, ["system"] do
     message :alert do
       field :text, :string
@@ -61,16 +59,12 @@ end
   separately.
 - Field types: `:string`, `:integer`, `:float`, `:boolean`, `:atom`, `:map`, `:list`,
   `:any`, `{:list, type}`, or a struct module.
-- A struct module in a field type is not a compile-time dependency of the manifest. A
-  change to the struct does not compile the manifest again.
 - With `required: false`, the key can be absent or `nil`. A field is required by default.
-- `:pubsub` names a `Phoenix.PubSub` that the supervision tree starts.
-- Document a topic, an event, or a field with `description`. Put it inside the block, as
-  `description "..."`. When there is no block, use a keyword, as
-  `message :rehomed, description: "..."`. Keyword options and a `do` block together do not
-  compile.
-- The manifest adds a `## Topics` section to its `@moduledoc`. The section lists each
-  topic, event, and field. Do not list topics or events by hand in the `@moduledoc`.
+- Document a topic, an event, or a field with `description "..."` inside the block, or
+  `message :rehomed, description: "..."` without a block. Not both. The manifest lists
+  each topic, event, and field in its `@moduledoc`, so do not list them by hand.
+- A manifest change stops the compile of each call site that it affects. Fix each call
+  site. Do not make the manifest less strict to silence the errors.
 
 ## Broadcast
 
@@ -86,15 +80,6 @@ defmodule MyApp.Pets do
       tricks: pet.tricks
     })
   end
-
-  # Anyone can give a treat to anyone's pet. The broadcast goes to the pet's owner.
-  def give_treat(pet, giver, treat) do
-    broadcast!(:treats, %{owner_id: pet.owner_id}, :given, %{
-      pet_id: pet.id,
-      from_owner_id: giver.id,
-      treat: treat
-    })
-  end
 end
 ```
 
@@ -103,14 +88,27 @@ end
 - These are macros, so the topic and the event must be **literal atoms**. A pipe cannot
   pass a value into them, `&` cannot capture them, and `apply/3` cannot call them. A call
   site can build the params and the payload at runtime.
+- The params map holds only the declared params: `%{owner_id: pet.owner_id}`, not `pet`.
+  Subscribers receive the whole map in `message.params`, also its other keys.
 - The payload is a map of **exactly** the declared fields. Never pass a struct or an Ecto
   schema as the payload. Never add undeclared keys. Put a struct inside a field instead:
   `%{pet: pet}`.
-- `broadcast!/4` raises on failure, and `broadcast/4` returns `:ok | {:error, term}`. Both
-  raise `VerifiedPubSub.PayloadError` for a payload that is not valid.
+- An event without fields takes `%{}` as its payload, never `nil` or a bare value.
+- Do not put a topic param in the payload. Subscribers get it from the params pattern or
+  from `message.params`.
+- Each broadcast checks the field types at runtime. Give each field the type of the real
+  value, for example `:integer` for an integer ID.
+- The compiler checks the keys of the payload only when it is a map written in the call.
+  For a variable, a `Map.take/2`, or a helper, the check happens at runtime.
+- `broadcast/4` returns `{:error, term}` only when the transport fails. Like `broadcast!/4`,
+  it raises `PayloadError`, `TopicError`, and `KeyError`.
+- Broadcast after the transaction commits, not in `Repo.transaction` or `Ecto.Multi.run`.
+  Otherwise subscribers can read data that is not committed, and a rollback cannot recall
+  the message.
 - `broadcast_from!(self(), :pets, params, :adopted, payload)` skips the sender. Use it in a
-  LiveView that writes to a topic and also subscribes to it. In a `Task`, an Oban job, or
-  a context function, pass the pid of the process that started the request, not `self()`.
+  LiveView that writes to a topic and also subscribes to it. A context function that the
+  LiveView calls runs in the LiveView process, so `self()` is correct there. In a `Task` or
+  an Oban job, pass the pid of the LiveView.
 - `topic(:pets, %{owner_id: id})` returns the wire topic, when you need it.
 
 ## Subscribe and handle
@@ -162,55 +160,39 @@ end
 - When you match on literal param values, end with a clause that matches any value.
   Otherwise a message with a different value raises `FunctionClauseError`.
 
+## Test
+
+Subscribe the test process, then match the message. The params keep their original types.
+
+```elixir
+use VerifiedPubSub, manifest: MyApp.Topics
+
+test "notifies the owner" do
+  :ok = subscribe(:pets, %{owner_id: 7})
+  MyApp.Pets.notify_adopted(%MyApp.Pet{id: "p1", owner_id: 7, species: :cat, tricks: []})
+
+  assert_receive %VerifiedPubSub.Message{event: :adopted, params: %{owner_id: 7}, payload: %{id: "p1"}}
+end
+```
+
 ## Find where a topic is in use
 
-- Before you grep for a topic or an event, run
-  `mix verified_pubsub.topics TOPIC --format json`. It gives each `broadcast`, `handle_broadcast`,
-  `ignore_broadcast`, and `subscribe` call of the topic, with its file and line.
-- Add the event to get only that event: `mix verified_pubsub.topics pets adopted --format json`.
-- Without a topic, the task prints each call site of each topic. Add `--summary` to get
-  only the counts of each topic.
-- Before you change or remove an event, read its call sites. Each broadcast and handler
-  changes with it.
-- The task runs in the current `MIX_ENV`. Run it with `MIX_ENV=test` to include the call
-  sites in `test/support`. It does not read `.exs` files, so grep the tests too.
-- A direct `Phoenix.PubSub` call does not show. Only the macros of VerifiedPubSub record a
-  call site.
-
-## Change the manifest
-
-A new event on a topic stops the compile of each module that handles that topic. This is
-intended. Fix each module that the compiler names with a `handle_broadcast` or an
-`ignore_broadcast`. When you rename or remove an event, each broadcast and handler that uses
-it stops the compile. Update all of them. Do not make the manifest less strict.
+Run `mix verified_pubsub.topics TOPIC [EVENT] --format json` before you change or remove an
+event. It misses `.exs` tests and raw `Phoenix.PubSub` calls, so grep for those too.
 
 ## Move an existing topic into the manifest
 
-A topic in the manifest sends a different message over the wire. Subscribers receive a
-`%VerifiedPubSub.Message{}`, not the term that the raw broadcast sent. So a raw subscriber
-that you do not convert stops matching, with no error.
-
-1. Search the whole project for the wire topic, including interpolated forms like
-   `"owners:#{id}:pets"`. This finds each broadcaster and subscriber.
-2. Declare the topic with segments that build the same wire topic. A `:` joins the
-   segments. So you cannot declare a topic that uses another separator, such as
-   `"pets/#{id}"`, as it is.
-3. Convert each broadcaster and each subscriber **in the same change**. Never convert only
-   one side.
-4. Remove the old `handle_info/2` clauses for that topic. Keep the clauses for topics that
-   you did not move yet.
+Search the project for the wire topic, also interpolated forms like `"owners:#{id}:pets"`.
+Declare segments that build the same wire topic. Subscribers then receive a
+`%VerifiedPubSub.Message{}`, not the old term. A raw `handle_info/2` raises
+`FunctionClauseError` on it, or a catch-all drops it. So convert each broadcaster and each
+subscriber in the same change, and remove the old `handle_info/2` clauses of the topic.
 
 ## Fix the errors
 
 | Error | Fix |
 | --- | --- |
-| `unknown topic` / `unknown event` | Use one of the names that the error lists, or declare it in the manifest. |
-| `wrong params for topic` | Pass exactly the params that the error lists. It shows the missing or unexpected keys. |
-| `invalid payload` (compile time) | Make the literal payload match the declared fields that the error shows. |
 | `... declares no :x` in a `handle_broadcast` | The payload pattern names an undeclared key. When it is a param, move it right after the topic. |
-| `subscribes to topics with events it does not account for` | Add `handle_broadcast` or `ignore_broadcast` for each event in the list. |
-| `expected a literal atom for topic/event` | Write the atom inline. Do not use a variable or a module attribute. |
-| `no manifest is in scope` | Add `use VerifiedPubSub, manifest: MyApp.Topics`. |
 | `VerifiedPubSub.PayloadError` (runtime) | Build the payload with exactly the declared keys and types. |
-| `VerifiedPubSub.TopicError` (runtime) | A param value was empty or had a `:` in it. |
+| `VerifiedPubSub.TopicError` (runtime) | A param value was empty or had a `:` in it. `nil` is empty, so a `nil` foreign key raises. |
 | `KeyError` from a broadcast | A params map built at runtime does not have a param of the topic. |
